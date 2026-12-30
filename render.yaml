@@ -1,0 +1,22 @@
+services:
+  - type: web
+    name: opsledger-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.api.routes:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: DATABASE_URL
+        value: sqlite:///./data/opsledger.db
+      - key: LLM_PROVIDER
+        value: none
+      - key: CHAOS_MODE
+        value: false
+      - key: CORS_ORIGINS
+        value: https://opsledger.vercel.app
+      - key: LOG_LEVEL
+        value: INFO
+    disk:
+      name: opsledger-data
+      mountPath: /opt/render/project/src/backend/data
+      sizeGB: 1
