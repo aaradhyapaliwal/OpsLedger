@@ -466,7 +466,7 @@ Current deployment limitation:
 
 ## Post-mortem
 
-The full humanized post-mortem is in:
+The full post-mortem is in:
 
 - [Post_Mortem.md](./Post_Mortem.md)
 
@@ -479,27 +479,3 @@ Two real failures caught during development:
    The fix added unsupported-domain guards and question-intent routing.
 
 The post-mortem is honest about the current known limitations as well.
-
-## Submission checklist
-
-- Public GitHub repository: yes
-- Public live frontend: yes
-- Public live backend: yes
-- No API key required: yes
-- 10+ policy documents: yes
-- Conflicting rules/addendum: yes
-- BM25 retrieval: yes
-- 3 typed tools: yes
-- Multi-turn memory/change request: yes
-- Human approval: yes
-- Idempotency: yes
-- Chaos 503: yes
-- Chaos timeout: yes
-- 3 injection records: yes
-- 15 eval cases: yes
-- 15/15 local eval result: yes
-- Post-mortem: yes
-- Live read-only orders table: yes
-- Exact 25+ accounts/past refunds: not fully met
-- Arbitrary unknown-policy grounding: not fully met
-- Real hard agent-loop cap: not fully met
