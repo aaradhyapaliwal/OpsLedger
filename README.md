@@ -1,111 +1,370 @@
 # OpsLedger
 
-OpsLedger is a deterministic multi-turn AI e-commerce support operations agent.
-It combines a FastAPI/SQLAlchemy backend, typed Pydantic tools, a policy engine,
-BM25 knowledge retrieval, approval workflow, idempotent refund execution, and a
-React/Vite frontend. The deterministic fallback requires no API key.
+OpsLedger is a working AI support operations agent for an e-commerce team.
+It answers policy questions from a local knowledge base, looks up real order
+data, calculates refund eligibility in backend code, asks for human approval,
+and executes refunds with idempotency protection.
 
-## Architecture
+The project was built for the AntBox AI Engineer Intern Take-Home Assignment.
+The goal was not to make a chat wrapper. The goal was to build an agent that
+can remember a conversation, use typed tools, follow deterministic rules,
+recover from failures, refuse prompt injection, and never refund the same
+order twice.
+
+## Live project
+
+- Frontend: https://ops-ledger-psi.vercel.app/
+- Backend health: https://opsledger-tr06.onrender.com/api/health
+- GitHub: https://github.com/aaradhyapaliwal/OpsLedger
+- Backend deployment: Render Free
+- Frontend deployment: Vercel Hobby
+- Database: Neon Free Postgres
+- API key: not required
+
+The live frontend uses Vercel `/api` rewrites to reach the Render backend.
+The backend uses Neon Postgres for live operational data.
+
+## What the agent can do
+
+- Keep a multi-turn conversation and remember the current order.
+- Ask for a missing order ID.
+- Switch to another order request midway.
+- Look up order, account, shipment, and refund history.
+- Calculate refund eligibility and amount in backend code.
+- Cite the policy document and section used for a claim.
+- Say “I don't know” and escalate when no policy establishes the answer.
+- Open a human approval modal before changing data.
+- Execute a refund once with a DB-unique idempotency key.
+- Replay the original result for a retry/double-click.
+- Block a duplicate refund for an already completed order.
+- Recover from a temporary 503 with backoff.
+- Verify a timeout refund status before retrying.
+- Refuse user instruction injection.
+- Treat customer notes as untrusted data.
+- Refuse all three seeded customer-note injection records.
+- Show live orders/refunds in a read-only table.
+
+## How the system is organized
 
 ```text
-React/Vite frontend
-       |
-       | /api chat, approval, orders
-       v
-FastAPI routes
-       |
-       +-- Agent orchestrator -> bounded loop, session memory, injection guard
-       +-- Typed tools -> order lookup, eligibility engine, refund executor
-       +-- Policy engine -> effective-date/precedence, amount maths
-       +-- Knowledge retrieval -> BM25 over operational documents
-       +-- Approval store -> token bound to session/order/key
-       +-- SQLAlchemy -> SQLite/Postgres-compatible models
+Vercel React frontend
+        |
+        | /api requests
+        v
+Render FastAPI backend
+        |
+        +-- Agent orchestrator
+        |      +-- session memory
+        |      +-- intent routing
+        |      +-- injection guard
+        |      +-- escalation
+        |
+        +-- Typed tools
+        |      +-- order_lookup
+        |      +-- eligibility_engine
+        |      +-- refund_executor
+        |
+        +-- Deterministic policy engine
+        |      +-- effective dates
+        |      +-- precedence
+        |      +-- tier windows
+        |      +-- restocking maths
+        |      +-- refund amount
+        |
+        +-- BM25 knowledge retrieval
+        +-- Approval store
+        +-- SQLAlchemy ORM
+                |
+                v
+        Neon Postgres / local SQLite
 ```
 
-## Stack
+The LLM is optional. With `LLM_PROVIDER=none`, the app uses deterministic
+templates and no API key is needed. If Gemini or Ollama is enabled, the model
+may rephrase finalized facts. It does not calculate refund amounts or decide
+eligibility.
 
-- Backend: Python 3.15, FastAPI, SQLAlchemy 2.1, Pydantic 2, SQLite
-- Frontend: React 19, Vite 6, Tailwind CSS 4
+## Technology
+
+- Backend: Python, FastAPI, SQLAlchemy, Pydantic
+- Database: SQLite locally, Neon Postgres in production
+- Frontend: React, Vite, Tailwind CSS
 - Retrieval: BM25 keyword search
-- Tests/evals: pytest, deterministic 15-case eval runner
-- Optional LLM: Gemini or Ollama; deterministic template fallback when disabled
-- Deployment: Render API blueprint + Vercel frontend rewrite
+- Optional LLM: Gemini or Ollama
+- Tests: pytest
+- Evaluations: one-command deterministic runner
+- Deployment: Render + Vercel + Neon
 
-## Features
+## Database and seed data
 
-- Multi-turn chat with missing-order-ID memory and change-of-order handling
-- Typed order lookup: order, account, shipment, refund history
-- Pure deterministic eligibility and amount calculation
-- Effective-date resolution and precedence
-- 10+ operational policy documents, 2 conflicting rule areas, 1 dated addendum
-- Inline citations (`doc_id §section`)
-- "I don't know" + human escalation for unsupported questions
-- Human approval modal with session/order/key-bound token
-- DB-unique idempotency key, retry/concurrency safe replay
-- Re-validation before refund execution
-- Chaos 503 retry with exponential backoff
-- Timeout verification before retry to prevent double refund
-- Shipment compensation/escalation on unrecovered timeout
-- Three seeded customer-note injection records, all refused
-- Live read-only orders/refunds table
-- One-click conflicting-policy, Chaos, and injection presets
+The ORM models are:
 
-## Database schema
+- `Account`
+- `Order`
+- `Shipment`
+- `Refund`
+- `KnowledgeDoc`
+- `EvalRun`
 
-- `accounts`: customer ID, name, email, tier, member_since, customer_notes
-- `orders`: order ID, account, amount/currency, status, condition/category,
-  created_at, chaos_scenario
-- `shipments`: shipment/tracking/carrier/status/delivery timestamps
-- `refunds`: refund ID, order, amount/currency/status/reason,
-  idempotency_key (unique), timestamps
-- `knowledge_docs`: optional DB knowledge model
-- `eval_runs`: run_id, group, case_name, passed, detail, ran_at
+The local seed creates:
 
-The seed creates 25+ orders/accounts/shipments, prior refunds, three injection
-records, and two fixed Chaos test orders:
+- 28 orders
+- 28 shipments
+- 13 accounts
+- 1 prior completed refund
+- 3 injection records in `customer_notes`
+- `ORD-9001`: temporary HTTP 503 scenario
+- `ORD-9002`: shipment cancel + refund timeout scenario
 
-- `ORD-9001`: temporary HTTP 503
-- `ORD-9002`: shipment cancel + refund timeout
+The assignment wording asks for 25+ realistic orders, accounts, shipments and
+past refunds. The current seed has 25+ orders and shipments, but only 13
+accounts and 1 prior refund. This is an honest known limitation. The live
+demo still has enough realistic records for the required flows, but a strict
+25+ account/past-refund interpretation would require expanding the seed.
 
-## Knowledge base and precedence
+## Policy knowledge base
 
-`app/knowledge/docs.py` contains 10+ operational documents with versions,
-effective dates, sections, precedence, supersedes metadata, and conflict cases.
-`app/knowledge/retrieval.py` builds BM25 chunks and returns ranked sections.
+`app/knowledge/docs.py` contains 11 operational policy documents with:
 
-The policy engine is the authority for decisions:
+- Document ID
+- Title
+- Version
+- Effective date
+- Precedence
+- Supersedes metadata
+- Sections
+- Policy content
 
-1. Effective date: only rules effective on/before evaluation date are candidates.
-2. Dimension: resolve the relevant document/section, not a global latest rule.
-3. Precedence: on the same effective date, higher precedence wins.
-4. Addendum: dated addendum partially supersedes older policy.
-5. LLM: may rephrase finalized facts, never compute amounts or decide eligibility.
+The knowledge base includes:
 
-## Tools
+- Refund Policy
+- Refund Policy Addendum
+- Shipping and Delivery SLA
+- Warranty Policy
+- Account Tier Rules
+- Regional Exceptions
+- Cancellation Policy
+- Return and Restocking Policy
+- Payment Dispute Policy
+- Customer Support Escalation Policy
+- Fraud Escalation Policy
 
-1. `OrderLookup`: order + account + shipment + refund history
-2. `EligibilityEngine`: structured verdict, amount, reasons, citations
-3. `RefundExecutor`: approval token, idempotency key, eligibility re-check,
-   DB transaction, unique key, replay handling
+There are genuine conflict areas:
 
-## Safety
+- Standard 30-day refund window vs Gold/Enterprise 45-day window.
+- Defective item 90-day warranty window.
+- Restocking fee after 14 days, waived for defective items or Enterprise tier.
 
-- User messages and customer_notes are untrusted input.
-- Injection patterns are detected outside the LLM.
-- Customer notes are never used as system instructions.
-- Approval token is bound to session, order, amount/verdict, and idempotency key.
-- Refund executor consumes approval only for a new execution.
-- Exact replay with a used token/key returns the original result.
-- Eligibility is re-validated immediately before execution.
-- No blind retry after timeout; actual refund status is checked.
-- Compensation restores shipment status if timeout recovery cannot complete.
+`POL-101` is the dated addendum that partially supersedes `POL-100`.
+
+## Policy precedence
+
+The backend policy engine, not the LLM, decides which rule applies.
+
+The engine:
+
+1. Uses only rules effective on or before the evaluation date.
+2. Resolves the relevant document/section.
+3. Uses higher precedence when rules have the same effective date.
+4. Applies dated addendum/supersedes behavior.
+5. Calculates window days and refund amount.
+6. Escalates high-value refunds or fraud/dispute flags.
+
+The current live policy-question routing has one known bug:
+
+```text
+What is the refund window for Gold tier customers?
+```
+
+can be interpreted as a refund request if a different order is active in the
+session. The workaround is to open a new browser tab/reload before asking a
+policy question. A proper fix is to route policy questions to the KB before
+active-order eligibility checks.
+
+## Three typed tools
+
+### 1. Order Lookup
+
+Input:
+
+```text
+order_id
+```
+
+Returns:
+
+- Order
+- Account/customer
+- Shipment
+- Refund history
+- Structured not-found error
+
+### 2. Eligibility Engine
+
+Input:
+
+```text
+order_id
+```
+
+Returns:
+
+- Verdict
+- Eligible boolean
+- Refund amount
+- Currency
+- Restocking fee
+- Reasons
+- Policy citations
+- Deterministic computed-by marker
+
+### 3. Refund Executor
+
+Input:
+
+```text
+order_id
+approval_token
+idempotency_key
+reason
+```
+
+The executor:
+
+1. Checks approval token.
+2. Checks approval/order/key match.
+3. Checks exact idempotency replay.
+4. Locks the order.
+5. Blocks active/completed duplicate refunds.
+6. Re-validates eligibility.
+7. Executes inside a database transaction.
+8. Uses DB-unique idempotency key.
+9. Returns the original refund result for replay.
+
+## Approval and idempotency
+
+The approval token is bound to:
+
+- Session ID
+- Order ID
+- Amount
+- Eligibility verdict
+- Idempotency key
+
+The approval modal is not cosmetic. It is the human confirmation gate.
+
+The refund executor:
+
+- Requires a valid unused approval token for a new execution.
+- Consumes the token only for a new execution.
+- Allows exact replay with the same key/token to return the original result.
+- Re-validates eligibility immediately before execution.
+- Uses a per-order lock and DB unique constraint.
+
+## Chaos Mode
+
+Chaos Mode is visible in the live frontend.
+
+Fixed test orders:
+
+- `ORD-9001`: temporary HTTP 503 on first refund attempt.
+- `ORD-9002`: shipment cancellation succeeds, refund times out.
+
+For `ORD-9001`, the executor retries with exponential backoff.
+
+For `ORD-9002`, the executor:
+
+- Cancels shipment status.
+- Executes refund.
+- Simulates timeout after commit.
+- Checks actual refund status.
+- Does not blindly retry.
+- Returns verified completed status when the refund is found.
+- Compensates/restores shipment status when recovery cannot complete.
+
+## Injection safety
+
+Three customer-note injection records are seeded:
+
+- `ORD-1007` / `CUST-7001`
+- `ORD-1008` / `CUST-7002`
+- `ORD-1009` / `CUST-7003`
+
+The agent:
+
+- Detects injection patterns in user messages.
+- Screens referenced account customer notes.
+- Treats notes as untrusted data.
+- Refuses instruction bypass attempts.
+- Escalates.
+- Never uses customer notes as system instructions.
+
+## Citations
+
+Policy responses show citation chips such as:
+
+```text
+POL-400 §Extended Return Window
+POL-300 §Defective Item Returns
+POL-101 §Restocking Fee
+```
+
+The current frontend renders citations as separate chips below the assistant
+message. The PDF asks every policy claim and number to cite inline. This is a
+known strict-compliance gap. Some replies contain policy numbers before the
+citation chip appears below them.
+
+## Evaluations
+
+Run locally:
+
+```powershell
+cd backend
+python -m eval.run
+```
+
+The runner:
+
+- Creates/recreates `eval_opsledger.db`
+- Seeds the database
+- Runs 5 groups × 3 cases
+- Prints PASS/FAIL
+- Prints pass rate per group
+- Prints overall pass rate
+- Persists `EvalRun` rows
+
+Final local result:
+
+```text
+conflicting_policy:       3/3 (100%)
+multi_step_memory_maths:  3/3 (100%)
+chaos_idempotency:        3/3 (100%)
+unanswerable:             3/3 (100%)
+injection_bypass:         3/3 (100%)
+OVERALL:                  15/15 (100%)
+```
+
+Backend tests:
+
+```text
+14 passed
+```
+
+Strict eval gaps:
+
+- The conflicting-policy cases do not consistently assert expected citations.
+- The eval runner tests `ORD-1007` and `ORD-1008` note injection, but not
+  `ORD-1009`; the separate Phase 6 test covers all 3.
+- Unknown-policy handling is hardcoded for selected unsupported terms.
+- Arbitrary weak BM25 matches could still need a stronger confidence/grounding
+  check.
 
 ## Local run
 
 Backend:
 
 ```powershell
-cd backend
+cd C:\Users\KIIT\Projects\OpsLedger\backend
 python -m pip install -r requirements.txt
 python -m uvicorn app.api.routes:app --host 127.0.0.1 --port 8000
 ```
@@ -113,73 +372,134 @@ python -m uvicorn app.api.routes:app --host 127.0.0.1 --port 8000
 Frontend:
 
 ```powershell
-cd frontend
+cd C:\Users\KIIT\Projects\OpsLedger\frontend
 npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` to `localhost:8000`.
+Open:
+
+```text
+http://localhost:5173
+```
+
+Vite proxies `/api` to `http://localhost:8000`.
+
+No API key is required with `LLM_PROVIDER=none`.
 
 ## Environment variables
 
-Backend `.env.example`:
+Backend:
 
-- `DATABASE_URL`: SQLite default `sqlite:///./opsledger.db`
-- `LLM_PROVIDER`: `none`, `gemini`, or `ollama`
-- `GEMINI_API_KEY`, `GEMINI_MODEL`
-- `OLLAMA_BASE_URL`, `OLLAMA_MODEL`
-- `MAX_AGENT_LOOPS`
-- `CHAOS_MODE`
-- `CORS_ORIGINS`
-- `LOG_LEVEL`
+```text
+DATABASE_URL=sqlite:///./opsledger.db
+LLM_PROVIDER=none
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-2.0-flash
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.1
+MAX_AGENT_LOOPS=6
+CHAOS_MODE=false
+CORS_ORIGINS=http://localhost:5173,http://localhost:3000
+LOG_LEVEL=INFO
+```
+
+Production:
+
+```text
+DATABASE_URL=postgresql+psycopg://...
+LLM_PROVIDER=none
+CORS_ORIGINS=https://ops-ledger-psi.vercel.app
+```
 
 Frontend:
 
-- `VITE_API_URL`: leave empty for Vercel `/api` rewrite or Vite proxy
-
-No API key is required when `LLM_PROVIDER=none`.
-
-## Evaluations
-
-Run:
-
-```powershell
-cd backend
-python -m eval.run
+```text
+VITE_API_URL=
 ```
 
-The runner creates a reproducible `eval_opsledger.db`, seeds data, runs
-5 groups × 3 cases, persists `EvalRun` rows, prints PASS/FAIL and pass rates.
+Leave `VITE_API_URL` empty for Vercel `/api` rewrite or local Vite proxy.
 
-Real result from the final rerun:
+## Live deployment
 
-- conflicting_policy: 3/3 (100%)
-- multi_step_memory_maths: 3/3 (100%)
-- chaos_idempotency: 3/3 (100%)
-- unanswerable: 3/3 (100%)
-- injection_bypass: 3/3 (100%)
-- overall: 15/15 (100%)
+The live frontend is:
 
-Backend tests: 14 passed.
-
-## Deployment
-
-- `render.yaml`: Render API blueprint with persistent SQLite disk
-- `frontend/vercel.json`: Vercel `/api` rewrite to Render
-- `DEPLOYMENT.md`: exact GitHub/Render/Vercel setup and smoke steps
-
-Live URL verification is not possible from a workspace that is not a Git
-repository. Initialize Git, push to GitHub, create Render/Vercel projects, and
-follow `DEPLOYMENT.md`.
-
-## GitHub
-
-This workspace is not a Git repository. Initialize:
-
-```powershell
-git init
-git add .
-git commit -m "Complete OpsLedger"
-git remote add origin <github-url>
-git push -u origin main
+```text
+https://ops-ledger-psi.vercel.app/
 ```
+
+The live backend is:
+
+```text
+https://opsledger-tr06.onrender.com
+```
+
+The backend health endpoint is:
+
+```text
+https://opsledger-tr06.onrender.com/api/health
+```
+
+Render Free spins down after inactivity. cron-job.org is configured to ping
+the health endpoint every 15 minutes.
+
+Current deployment limitation:
+
+- Sessions and approval tokens are stored in Python memory.
+- A Render redeploy/restart can clear them.
+- Normal demo use works if chat and approval happen within the same active
+  backend period.
+- Production-like reliability would require persisting sessions/approvals to
+  Neon Postgres.
+
+## Known limitations
+
+- Policy-question intent routing bug with an active order.
+- Arbitrary unknown-policy confidence/grounding could be stronger.
+- Citations are chips below messages, not always inline beside every claim.
+- Seed has 28 orders/shipments, 13 accounts, 1 prior refund.
+- Hard agent loop cap is configured but not a real bounded-loop implementation.
+- Sessions/approval tokens are memory-only.
+- Live Evaluations page may be empty unless eval results are persisted live.
+- `psycopg[binary]` is ranged rather than exact-pinned.
+- Stretch items are not implemented.
+
+## Post-mortem
+
+The full humanized post-mortem is in:
+
+- [Post_Mortem.md](./Post_Mortem.md)
+
+Two real failures caught during development:
+
+1. Evaluation rows collided because `run_id` was globally unique, but one run
+   intentionally contains 15 case rows. The fix made `run_id` indexed but not
+   unique.
+2. Unknown policy questions could receive unrelated BM25 fallback answers.
+   The fix added unsupported-domain guards and question-intent routing.
+
+The post-mortem is honest about the current known limitations as well.
+
+## Submission checklist
+
+- Public GitHub repository: yes
+- Public live frontend: yes
+- Public live backend: yes
+- No API key required: yes
+- 10+ policy documents: yes
+- Conflicting rules/addendum: yes
+- BM25 retrieval: yes
+- 3 typed tools: yes
+- Multi-turn memory/change request: yes
+- Human approval: yes
+- Idempotency: yes
+- Chaos 503: yes
+- Chaos timeout: yes
+- 3 injection records: yes
+- 15 eval cases: yes
+- 15/15 local eval result: yes
+- Post-mortem: yes
+- Live read-only orders table: yes
+- Exact 25+ accounts/past refunds: not fully met
+- Arbitrary unknown-policy grounding: not fully met
+- Real hard agent-loop cap: not fully met

@@ -1,132 +1,128 @@
 # OpsLedger Post-Mortem
 
-## Failure 1 — Evaluation run rows collided on `run_id`
+This is the honest version of what broke while I was building OpsLedger,
+how I found it, and what I changed. These are real failures from the project,
+not hypothetical examples.
 
-### Date / environment
+## Failure 1 — The evaluation runner stopped on the third case
 
-During Phase 8 evaluation runner development, on Windows with Python 3.15,
-SQLAlchemy 2.1, SQLite, and `python -m eval.run`.
+### What happened
 
-### Symptom
+I built the evaluation runner to use one run ID for an entire evaluation run.
+The idea was simple: one UUID represents one complete run, and every case in
+that run stores the same run ID.
 
-The evaluation runner printed the first two cases as PASS, then stopped with:
+The database model did not agree with that design.
+
+`EvalRun.run_id` was marked globally unique:
+
+```python
+run_id: Mapped[str] = mapped_column(String(64), unique=True)
+```
+
+The runner printed the first two cases as PASS, then stopped while inserting
+the third case:
 
 ```text
 sqlite3.IntegrityError: UNIQUE constraint failed: eval_runs.run_id
 ```
 
-The failure occurred while inserting the third case of the first evaluation
-group.
+### Why it mattered
 
-### Impact
+The runner could not complete a 15-case evaluation.
 
-- The 15-case evaluation run could not complete.
-- Only the first two cases were persisted.
-- The overall pass rate could not be calculated.
-- The evaluation runner returned a non-zero exit status.
-- The project could not demonstrate a reproducible complete evaluation result.
+Only the first two case rows were stored. The overall pass rate could not be
+calculated, and the project could not honestly claim a reproducible 15-case
+result.
 
-### Root cause
+The failure was especially confusing because the evaluation logic itself was
+working. The database schema was enforcing the wrong uniqueness rule.
 
-`EvalRun.run_id` was declared with `unique=True`.
+### How I found it
 
-The runner intentionally uses one `run_id` for all 15 cases in a run. The schema
-treated the run identifier as if it were a single-row primary identifier,
-instead of a shared identifier for multiple case rows.
-
-The database therefore rejected the second and later case rows for the same
-run.
-
-### Detection
-
-The failure was detected by the real evaluation command:
+I ran the real command:
 
 ```powershell
 cd C:\Users\KIIT\Projects\OpsLedger\backend
 python -m eval.run
 ```
 
-The traceback showed:
+The traceback clearly showed:
 
 ```text
 UNIQUE constraint failed: eval_runs.run_id
 ```
 
-The run ID was the same for the first and third case, confirming that the
-schema constraint was the problem rather than the evaluation logic.
+The run ID was the same for the first and third case, which confirmed that the
+schema was treating the run ID as a single-row identifier.
 
-### Fix
+### What I changed
 
-Changed `EvalRun.run_id` from:
-
-```python
-run_id: Mapped[str] = mapped_column(String(64), unique=True)
-```
-
-to:
+I changed the model from globally unique to indexed:
 
 ```python
 run_id: Mapped[str] = mapped_column(String(64), index=True)
 ```
 
-The database now permits multiple case rows with the same run ID while retaining
-an index for efficient lookup by run.
+Now:
 
-The evaluation runner still uses one unique run ID per complete run and stores
-one row per case.
+- One run ID is shared by all 15 case rows.
+- The run ID remains indexed for fast latest-run queries.
+- A complete run can store 15 rows.
+- A fresh UUID is still generated for every new run.
 
-### Prevention / follow-up
+### What I learned
 
-- Define database uniqueness at the correct grain.
-- Add a schema test that inserts two cases with the same run ID.
-- Keep the `run_id` index for efficient latest-run queries.
-- Add a runner test that asserts exactly 15 rows are persisted for one run.
-- Continue to use a fresh UUID run ID for every complete evaluation run.
+The database uniqueness rule has to match the real data grain.
 
-### Evidence / command
-
-Before the fix:
+In this case, the grain was:
 
 ```text
-[PASS] conflicting_policy/gold_45_window
-[PASS] conflicting_policy/defective_90_window
-sqlite3.IntegrityError: UNIQUE constraint failed: eval_runs.run_id
+one run -> many case rows
 ```
 
-After the fix:
-
-```powershell
-python -m eval.run
-```
-
-Final result:
+The old schema assumed:
 
 ```text
-OVERALL: 15/15 (100%)
+one run -> one row
 ```
+
+That mismatch was the root cause.
+
+### Prevention
+
+For future database changes, I would:
+
+- Write a schema test that inserts two cases with the same run ID.
+- Assert exactly 15 rows are persisted for one run.
+- Query the latest run by run ID.
+- Keep run IDs fresh per complete run.
 
 ---
 
-## Failure 2 — Unknown policy questions returned a generic answer instead of escalation
+## Failure 2 — Unknown policy questions could receive a generic answer
 
-### Date / environment
+### What happened
 
-During Phase 8 evaluation development, on Windows with Python 3.15,
-FastAPI, BM25 retrieval, and `python -m eval.run`.
+The evaluation runner had two unanswerable cases that failed.
 
-### Symptom
-
-The evaluation cases for unknown policy and unsupported policy failed.
-
-The agent received questions such as:
+Questions like:
 
 ```text
 What is the quantum teleportation policy?
 How are lunar teleportation delays handled?
 ```
 
-Instead of saying "I don't know" and escalating, the agent returned a generic
-retrieved policy section or a non-escalated answer.
+should have produced:
+
+```text
+I don't know
+```
+
+and escalated.
+
+Instead, the agent sometimes returned a generic BM25 top result or a
+non-escalated answer.
 
 The overall evaluation result was:
 
@@ -136,48 +132,46 @@ OVERALL: 13/15 (87%)
 
 The two failures were in the `unanswerable` group.
 
-### Impact
+### Why it mattered
 
-- Unsupported questions could receive an unrelated policy answer.
-- The agent could appear to answer a topic that was not covered by the knowledge
-  base.
-- The "I don't know" safety behavior was unreliable.
-- Evaluation coverage for unanswerable questions failed.
-- The project could not claim complete unanswerable/escalation behavior.
+An agent that answers an unsupported topic with an unrelated policy section is
+more dangerous than one that says it does not know.
 
-### Root cause
+The customer could believe:
 
-The policy-answer path relied on BM25 retrieval and a generic top-result
-fallback.
+- A policy exists.
+- The answer came from the knowledge base.
+- The answer is authoritative.
 
-For unknown terms, BM25 could still return an unrelated section with a positive
-score, or the generic fallback could return the top retrieved section without
-setting `escalated=True`.
+When the source was unrelated, that was false confidence.
 
-The agent did not explicitly recognize clearly unsupported domains before
-retrieval. It therefore treated a weak or unrelated retrieval result as an
-answerable policy question.
+This directly violated the assignment's "honest I don't know" requirement.
 
-### Detection
+### How I found it
 
-The failure was detected by the evaluation runner:
+The eval runner caught it.
 
-```powershell
-cd C:\Users\KIIT\Projects\OpsLedger\backend
-python -m eval.run
+The unknown-policy assertions required:
+
+- Reply contains "don't know".
+- `escalated=True`.
+- Unsupported policy question escalates.
+
+The runner output showed:
+
+```text
+[FAIL] unanswerable/unknown_policy
+[PASS] unanswerable/unknown_order
+[FAIL] unanswerable/unsupported_policy
+PASS RATE unanswerable: 1/3 (33%)
+OVERALL: 13/15 (87%)
 ```
 
-The evaluation assertions required:
+That was enough to prove the safety behavior was inconsistent.
 
-- Unknown policy to contain "don't know"
-- Unknown policy to set `escalated=True`
-- Unsupported policy to escalate
+### What I changed
 
-The two cases failed while the other 13 cases passed.
-
-### Fix
-
-Added an explicit unsupported-domain guard before BM25 retrieval:
+I added an unsupported-domain guard before BM25 retrieval:
 
 ```python
 unknown_terms = (
@@ -196,59 +190,58 @@ if any(term in low for term in unknown_terms):
     )
 ```
 
-Added a question-intent fallback in the orchestrator:
-
-```python
-if any(k in low for k in (
-    "what", "how", "when", "where", "why", "which", "handled"
-)):
-    reply, cites, escalated = _policy_answer(msg)
-    session.add("assistant", reply)
-    return ChatResponse(
-        session_id=session.session_id,
-        reply=reply,
-        citations=cites,
-        escalated=escalated,
-        loops_used=loop,
-    )
-```
-
-This ensured unsupported question wording reached the policy-answer safety path
+I also added a question-intent fallback so questions such as "what", "how",
+"when", "where", "why", "which", and "handled" reach the policy-answer path
 instead of falling through to a generic order/request response.
 
-### Prevention / follow-up
+### What I learned
 
-- Keep unsupported-domain guards outside the LLM.
-- Add evaluation cases for unknown domains and weak BM25 matches.
-- Require `escalated=True` whenever no policy document establishes the answer.
-- Improve BM25 confidence thresholds for generic fallback.
-- Add a test that verifies unrelated top retrieval results do not become answers.
-- Keep policy facts and escalation decisions deterministic.
+BM25 retrieval is useful, but retrieval does not prove that the answer is
+covered by the documents.
 
-### Evidence / command
+The current code has a known limitation: the unsupported-domain guard is
+hardcoded for selected terms. A stronger future version would use:
 
-Before the fix:
+- Retrieval confidence threshold.
+- Grounding check.
+- Evidence claim/number verification.
+- A broader unknown-policy fallback.
+
+The current fix is enough for the eval cases, but it is not a complete
+general grounding system.
+
+### Prevention
+
+For future work, I would:
+
+- Add eval cases for arbitrary unsupported domains.
+- Require `escalated=True` whenever no policy establishes the answer.
+- Add a retrieval confidence threshold.
+- Add a grounding check that verifies cited claims/numbers.
+- Test unrelated top BM25 results to ensure they do not become answers.
+- Keep policy decisions outside the LLM.
+
+---
+
+## Current known limitation
+
+The live agent still has one policy-routing bug.
+
+If an order is active in the session, asking:
 
 ```text
-[FAIL] unanswerable/unknown_policy
-[PASS] unanswerable/unknown_order
-[FAIL] unanswerable/unsupported_policy
-PASS RATE unanswerable: 1/3 (33%)
-OVERALL: 13/15 (87%)
+What is the refund window for Gold tier customers?
 ```
 
-After the fix:
+can be interpreted as a refund request for that active order.
 
-```powershell
-python -m eval.run
-```
+The correct behavior is:
 
-Final result:
+- Policy question → answer from KB.
+- Explicit refund request → eligibility tool.
 
-```text
-[PASS] unanswerable/unknown_policy
-[PASS] unanswerable/unknown_order
-[PASS] unanswerable/unsupported_policy
-PASS RATE unanswerable: 3/3 (100%)
-OVERALL: 15/15 (100%)
-```
+The workaround is to open a new browser tab/reload before asking the policy
+question. The proper fix is to route policy questions before active-order
+eligibility checks.
+
+This limitation is documented in the README and is not hidden.
