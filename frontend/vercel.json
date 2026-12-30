@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "https://opsledger-api.onrender.com/api/$1"
+      "destination": "https://opsledger-tr06.onrender.com/api/$1"
     }
   ]
 }
